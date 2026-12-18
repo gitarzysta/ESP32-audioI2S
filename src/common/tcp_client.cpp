@@ -258,13 +258,15 @@ bool TCP_ClientSecure::connectOnce(const char* host, uint16_t port, uint32_t tim
     cfg.timeout_ms = static_cast<int>(timeoutMs);
 
     if (m_proxyHost[0]) {
-        // TLS over the tunnel's socket in place of a connection of our own. A proxy that refuses the tunnel (many allow port 443
-        // only) is not in the way of a direct connection.
+        // TLS over the tunnel's socket in place of a connection of our own. Without a tunnel there is no connection: an
+        // application that sets a proxy means its streams to go through it.
         const int fd = openTunnel(host, port, timeoutMs);
-        if (fd != SOCKET_INVALID) {
-            esp_tls_set_conn_sockfd(m_tls, fd); // esp-tls closes it from here on
-            esp_tls_set_conn_state(m_tls, ESP_TLS_CONNECTING);
+        if (fd == SOCKET_INVALID) {
+            stop();
+            return false;
         }
+        esp_tls_set_conn_sockfd(m_tls, fd); // esp-tls closes it from here on
+        esp_tls_set_conn_state(m_tls, ESP_TLS_CONNECTING);
     }
 
     const int rc = esp_tls_conn_new_sync(host, static_cast<int>(strlen(host)), port, &cfg, m_tls);
@@ -328,7 +330,7 @@ int TCP_ClientSecure::openTunnel(const char* host, uint16_t port, uint32_t timeo
     reply[got] = '\0';
     if (!complete || strncmp(reply, "HTTP/1.", 7) != 0 || strncmp(reply + 9, "200", 3) != 0) {
         if (char* eol = strchr(reply, '\r')) *eol = '\0';
-        AUDIO_LOG_WARN("The proxy {}:{} did not open a tunnel to {}:{} ({}), connecting directly", m_proxyHost, m_proxyPort, host, port, got ? reply : "no answer");
+        AUDIO_LOG_ERROR("The proxy {}:{} did not open a tunnel to {}:{}: {}", m_proxyHost, m_proxyPort, host, port, got ? reply : "no answer");
         return SOCKET_INVALID;
     }
 
