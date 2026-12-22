@@ -36,11 +36,6 @@ constexpr size_t m_frameSizeVORBIS = UINT16_MAX; // OGG length is normally 4080 
 constexpr size_t m_outbuffSize = 4608 * 2;
 constexpr size_t m_resamplesBuffSize = m_outbuffSize * 8; // SRmin: 6KHz -> SRmax: 48K
 
-constexpr size_t AUDIO_STACK_SIZE = 4100;
-
-// static allocations for Audio task
-StaticTask_t __attribute__((unused)) xAudioTaskBuffer;
-StackType_t __attribute__((unused))  xAudioStack[AUDIO_STACK_SIZE];
 //-------------------------------------------------------------------------------------------------------------------
 // weak default implementation - can be overridden by user
 __attribute__((weak)) void audio_process_i2s(int32_t* outBuff, int16_t validSamples, bool* continueI2S) {
@@ -8269,15 +8264,19 @@ void Audio::startAudioTask() {
     m_f_audioTaskIsRunning = true;
     m_gain_ramp_timer = millis();
 
-    m_audioTaskHandle = xTaskCreateStaticPinnedToCore(&Audio::audioTaskWrapper, /* Function to implement the task */
-                                                      "PeriodicTask",           /* Name of the task */
-                                                      AUDIO_STACK_SIZE,         /* Stack size in words */
-                                                      this,                     /* Task input parameter */
-                                                      2,                        /* Priority of the task */
-                                                      xAudioStack,              /* Task stack */
-                                                      &xAudioTaskBuffer,        /* Memory for the task's control block */
-                                                      m_audioTaskCoreId         /* Core where the task should run */
-    );
+    // the stack size comes from settings.AUDIO_TASK_STACK_SIZE: some streams need more than the default (Opus at high bitrates)
+    if (xTaskCreatePinnedToCore(&Audio::audioTaskWrapper,       /* Function to implement the task */
+                                "PeriodicTask",                 /* Name of the task */
+                                settings.AUDIO_TASK_STACK_SIZE, /* Stack size in bytes */
+                                this,                           /* Task input parameter */
+                                2,                              /* Priority of the task */
+                                &m_audioTaskHandle,             /* Task handle */
+                                m_audioTaskCoreId               /* Core where the task should run */
+        ) != pdPASS) {
+        m_audioTaskHandle = nullptr;
+        m_f_audioTaskIsRunning = false;
+        AUDIO_LOG_ERROR("audio task not started: no memory for its stack of {} bytes", settings.AUDIO_TASK_STACK_SIZE);
+    }
 }
 
 void Audio::stopAudioTask() {
