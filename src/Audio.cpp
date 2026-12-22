@@ -6629,9 +6629,8 @@ int32_t Audio::getI2sPort() {
 }
 // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
 void Audio::gain_ramp() {
-    static uint32_t t = millis();
-    if (millis() - t < 50) { return; }
-    t = millis();
+    if (millis() - m_gain_ramp_last < 50) { return; }
+    m_gain_ramp_last = millis();
 
     settings.VOL_FADING_SPEED = std::clamp(settings.VOL_FADING_SPEED, (uint8_t)1, (uint8_t)100);
 
@@ -8091,13 +8090,17 @@ void Audio::stopAudioTask() {
         return;
     }
     AUDIO_LOG_INFO("stop audio task.");
-    xSemaphoreTake(mutex_audioTask, 0.3 * configTICK_RATE_HZ);
+    // The task does all its work while holding mutex_audioTask, so with the mutex taken here it is waiting
+    // (vTaskDelay or the mutex) and can be deleted safely. Deleted in the middle of its work it could leave a
+    // lock or a half-done static initialisation behind, and the next audio task would wait on it forever.
+    bool idle = xSemaphoreTake(mutex_audioTask, 1 * configTICK_RATE_HZ) == pdTRUE;
+    if (!idle) AUDIO_LOG_WARN("audio task busy for 1 s, stopping it anyway");
     m_f_audioTaskIsRunning = false;
     if (m_audioTaskHandle != nullptr) {
         vTaskDelete(m_audioTaskHandle);
         m_audioTaskHandle = nullptr;
     }
-    xSemaphoreGive(mutex_audioTask);
+    if (idle) xSemaphoreGive(mutex_audioTask);
 }
 
 void Audio::audioTaskWrapper(void* param) {
@@ -8125,13 +8128,14 @@ void Audio::performAudioTask() {
             playAudioData();
             if (m_validSamples || m_decodedSamples == before || m_decodedSamples - first >= settings.DMA_FRAME_NUM) break;
         }
-        xSemaphoreGive(mutex_audioTask);
         if (millis() - m_gain_ramp_timer >= 50) {
             gain_ramp();
             m_gain_ramp_timer = millis();
         }
+        xSemaphoreGive(mutex_audioTask);
         return;
     } else {
+        xSemaphoreTake(mutex_audioTask, 0.3 * configTICK_RATE_HZ);
         gain_ramp();
         if (SamplesBuff.bufferFilled()) {
             playChunk();
@@ -8139,6 +8143,7 @@ void Audio::performAudioTask() {
             if (settings.VU_LEVEL) calculateVUlevel(dummy, 0);  // fade out
             if (settings.SPECTRUM) calculateSpectrum(dummy, 0); // fade out
         }
+        xSemaphoreGive(mutex_audioTask);
         vTaskDelay(50 / portTICK_PERIOD_MS);
         return;
     }

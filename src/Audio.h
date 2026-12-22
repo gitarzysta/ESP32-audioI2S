@@ -560,6 +560,7 @@ class Audio {
     uint32_t m_audioCurrentTime = 0; // seconds
     uint32_t m_audioDataStart = 0;   // in bytes
     uint32_t m_gain_ramp_timer = 0;  //
+    uint32_t m_gain_ramp_last = 0;   // last gain_ramp() step (a member, not a static in the function: see stopAudioTask())
 
     OutputSR_t m_output_sr = SR_ORIGIN; // output samplerate
     size_t     m_audioDataSize = 0;     //
