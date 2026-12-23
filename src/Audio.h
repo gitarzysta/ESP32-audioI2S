@@ -681,6 +681,19 @@ class Audio {
 
         std::lock_guard<std::mutex> lock(instance.mutex_info);
         if (!audio_info_callback) return false;
+        // A meter reading is only worth showing while it is the newest one. The playback task sends one
+        // every 50 ms, also during silence, and only loop() empties the queue: while loop() waits for the
+        // network (a slow connect, a late playlist) they would pile up by the hundred. So a reading that
+        // is still waiting is replaced, and at most one of each kind is in the queue.
+        if (e == evt_vu || e == evt_spectrum) {
+            for (auto it = instance.m_info_queue.queue.rbegin(); it != instance.m_info_queue.queue.rend(); ++it) {
+                if (it->e != static_cast<uint8_t>(e)) continue;
+                it->msg = std::move(msg);
+                it->vec1 = std::move(vec1);
+                it->vec2 = std::move(vec2);
+                return true;
+            }
+        }
         if (instance.m_info_queue.queue.size() >= 1000) {
             printf(ANSI_ESC_RED "infoqueue is full\n" ANSI_ESC_RESET);
             return false;
