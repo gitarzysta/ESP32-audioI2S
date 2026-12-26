@@ -1124,34 +1124,11 @@ class ps_ptr {
     template <typename U = T, typename... Args>
         requires std::is_same_v<U, char>
     void assignf(const char* fmt, Args&&... args) {
-
         if (!fmt) return;
-
-        constexpr size_t arg_count = sizeof...(Args);
-
-        size_t placeholder_count = count_placeholders(fmt);
-
-        if (placeholder_count != arg_count) {
-            printf("[%s:%i]" ANSI_ESC_YELLOW " assignf(): placeholder mismatch (expected %zu, got %zu), content: '%s'" ANSI_ESC_RESET "\n", __FILE__, __LINE__, placeholder_count, arg_count, fmt);
-            return;
-        }
-
+        if (!placeholders_match(fmt, sizeof...(Args), "assignf", __FILE__, __LINE__)) return;
         std::string tmp;
-
         format_append(tmp, fmt, std::forward<Args>(args)...);
-
-        reset();
-
-        alloc(tmp.size() + 1);
-
-        if (!mem) {
-            printf("[%s:%i]" ANSI_ESC_RED " OOM: assignf() failed for %zu bytes" ANSI_ESC_RESET "\n", __FILE__, __LINE__, tmp.size() + 1);
-            return;
-        }
-
-        memcpy(mem.get(), tmp.c_str(), tmp.size() + 1);
-
-        allocated_size = tmp.size();
+        assign_formatted(tmp, __FILE__, __LINE__);
     }
 
     // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
@@ -1168,39 +1145,18 @@ class ps_ptr {
         requires std::is_same_v<U, char>
     void appendf(const char* fmt, Args&&... args) {
         if (!fmt) return;
-
-        constexpr size_t arg_count = sizeof...(Args);
-
-        size_t placeholder_count = count_placeholders(fmt);
-
-        if (placeholder_count != arg_count) {
-            printf("[%s:%i]" ANSI_ESC_YELLOW " appendf(): placeholder mismatch (expected %zu, got %zu), content: '%s'" ANSI_ESC_RESET "\n", __FILE__, __LINE__, placeholder_count, arg_count, fmt);
-            return;
-        }
-
+        if (!placeholders_match(fmt, sizeof...(Args), "appendf", __FILE__, __LINE__)) return;
         std::string tmp;
         format_append(tmp, fmt, std::forward<Args>(args)...);
-        std::size_t old_len = mem ? std::strlen(mem.get()) : 0;
-        std::size_t add_len = tmp.size();
-        std::size_t new_len = old_len + add_len + 1;
-        char*       old_data = static_cast<char*>(mem.release());
-        reset();
-        alloc(new_len);
-        if (!mem) {
-            printf("[%s:%i]" ANSI_ESC_RED " OOM: appendf1() failed for %zu bytes" ANSI_ESC_RESET "\n", __FILE__, __LINE__, new_len);
-            if (old_data) { free(old_data); }
-            return;
-        }
-
-        // alten Text kopieren
-        if (old_data && old_len > 0) {
-            std::memcpy(mem.get(), old_data, old_len);
-            free(old_data);
-        }
-
-        // neuen Text anhängen
-        std::memcpy(mem.get() + old_len, tmp.c_str(), add_len + 1);
+        append_formatted(tmp, __FILE__, __LINE__);
     }
+
+    // The parts of assignf()/appendf() that do not depend on the arguments: compiled once for ps_ptr<char> (psram_unique_ptr.cpp)
+    bool placeholders_match(const char* fmt, size_t arg_count, const char* who, const char* file, int line);
+
+    void assign_formatted(const std::string& tmp, const char* file, int line);
+
+    void append_formatted(const std::string& tmp, const char* file, int line);
 
     // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
     // 📌📌📌 I N D E X _ O F   📌📌📌
@@ -2762,60 +2718,13 @@ class ps_ptr {
     void format_append(std::string& out, const char* fmt) { out += fmt; }
 
     template <typename First, typename... Rest> void format_append(std::string& out, const char* fmt, First&& first, Rest&&... rest) {
-        while (*fmt) {
-
-            // Start eines Formatfeldes?
-            if (*fmt == '{') {
-
-                // Escape {{
-                if (fmt[1] == '{') {
-                    out += '{';
-                    fmt += 2;
-                    continue;
-                }
-
-                // Nur {} oder {:...} sind Platzhalter
-                if (fmt[1] != '}' && fmt[1] != ':') {
-                    out += *fmt++;
-                    continue;
-                }
-
-                // Ende suchen
-                const char* end = std::strchr(fmt, '}');
-
-                // Fehlerfall: keine schließende Klammer
-                if (!end) {
-                    out += *fmt++;
-                    continue;
-                }
-
-                // Inhalt zwischen { ... }
-                std::string spec_str(fmt + 1, end - fmt - 1);
-
-                format_spec fs;
-
-                // Nur parsen wenn Inhalt existiert
-                // also {:02} usw.
-                if (!spec_str.empty()) { fs = parse_format(spec_str.c_str()); }
-
-                // Wert formatieren
-                out += format_value(std::forward<First>(first), fs);
-
-                // Rekursiv weitermachen
-                format_append(out, end + 1, std::forward<Rest>(rest)...);
-
-                return;
-            }
-
-            // Escape }}
-            if (fmt[0] == '}' && fmt[1] == '}') {
-                out += '}';
-                fmt += 2;
-                continue;
-            }
-
-            out += *fmt++;
-        }
+        format_spec fs;
+        const char* next = format_next(out, fmt, fs);
+        if (!next) return;
+        // Wert formatieren
+        out += format_value(std::forward<First>(first), fs);
+        // Rekursiv weitermachen
+        format_append(out, next, std::forward<Rest>(rest)...);
     }
 
     struct format_spec {
@@ -2969,6 +2878,10 @@ class ps_ptr {
         apply_width(s, fs, false);
         return s;
     }
+
+    // Copies fmt to out up to the next placeholder and parses its spec into fs.
+    // Returns the text after the placeholder, or nullptr when fmt ends without one.
+    const char* format_next(std::string& out, const char* fmt, format_spec& fs);
 
     inline size_t count_placeholders(const char* fmt) {
         size_t count = 0;
@@ -3775,5 +3688,6 @@ template <typename T> class ps_array3d {
 };
 
 // The members of ps_ptr<char> are compiled once, in psram_unique_ptr.cpp, instead of in every file that uses them
+// (placeholders_match, assign_formatted, append_formatted and format_next are defined only there)
 extern template class ps_ptr<char>;
 #endif
